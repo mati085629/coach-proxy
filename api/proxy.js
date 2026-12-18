@@ -48,17 +48,30 @@ async function callGemini(body) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('Falta GEMINI_API_KEY en el servidor');
   let lastError = 'Sin modelos configurados';
-  for (const model of MODELS) {
-    const r = await fetch(`${API}/${model}:generateContent`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify(body),
-    });
+  // Cada modelo se intenta hasta 2 veces (Google a veces responde 503 "ocupado")
+  // y con un límite de 25 s para no dejar la app colgada.
+  const attempts = MODELS.flatMap((m) => [m, m]);
+  for (let i = 0; i < attempts.length; i++) {
+    const model = attempts[i];
+    if (i > 0) await new Promise((z) => setTimeout(z, 800));
+    let r;
+    try {
+      r = await fetch(`${API}/${model}:generateContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(25000),
+      });
+    } catch (e) {
+      lastError = `Gemini ${model} no respondió a tiempo`;
+      continue;
+    }
     if (r.ok) return { data: await r.json(), model };
     const text = await r.text();
     console.error(`Gemini ${model} -> ${r.status}: ${text.slice(0, 500)}`);
     lastError = `Gemini ${model} respondió ${r.status}`;
-    if (r.status === 404 || r.status === 429 || r.status >= 500) continue;
+    if (r.status === 404) { i += i % 2 === 0 ? 1 : 0; continue; } // no existe: no reintentar ese modelo
+    if (r.status === 429 || r.status >= 500) continue;
     break; // 400/401/403: el problema no se arregla cambiando de modelo
   }
   throw new Error(lastError);
