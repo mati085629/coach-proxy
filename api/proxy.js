@@ -44,7 +44,8 @@ async function supa(path, init = {}) {
 
 // Prueba cada modelo en orden. Si uno no existe (404) o está saturado (429/5xx),
 // pasa al siguiente.
-async function callGemini(body) {
+async function callGemini(body, opts = {}) {
+  const method = opts.stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('Falta GEMINI_API_KEY en el servidor');
   let lastError = 'Sin modelos configurados';
@@ -56,7 +57,7 @@ async function callGemini(body) {
     if (i > 0) await new Promise((z) => setTimeout(z, 800));
     let r;
     try {
-      r = await fetch(`${API}/${model}:generateContent`, {
+      r = await fetch(`${API}/${model}:${method}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
         body: JSON.stringify(body),
@@ -66,10 +67,15 @@ async function callGemini(body) {
       lastError = `Gemini ${model} no respondió a tiempo`;
       continue;
     }
-    if (r.ok) return { data: await r.json(), model };
+    if (r.ok) return opts.stream ? { response: r, model } : { data: await r.json(), model };
     const text = await r.text();
     console.error(`Gemini ${model} -> ${r.status}: ${text.slice(0, 500)}`);
     lastError = `Gemini ${model} respondió ${r.status}`;
+    if (r.status === 400 && body.generationConfig?.thinkingConfig) {
+      // el modelo no acepta ese nivel de razonamiento: repetir sin él
+      body = { ...body, generationConfig: { ...body.generationConfig, thinkingConfig: undefined } };
+      i--; continue;
+    }
     if (r.status === 404) { i += i % 2 === 0 ? 1 : 0; continue; } // no existe: no reintentar ese modelo
     if (r.status === 429 || r.status >= 500) continue;
     break; // 400/401/403: el problema no se arregla cambiando de modelo
@@ -77,9 +83,10 @@ async function callGemini(body) {
   throw new Error(lastError);
 }
 
-function replyText(data) {
+function replyText(data, raw = false) {
   const parts = data?.candidates?.[0]?.content?.parts || [];
-  return parts.filter((p) => p.text && !p.thought).map((p) => p.text).join('').trim();
+  const t = parts.filter((p) => p.text && !p.thought).map((p) => p.text).join('');
+  return raw ? t : t.trim();
 }
 
 // ── Almacenamiento: Redis (Upstash, creado desde Vercel → Storage) o Supabase ──
@@ -146,6 +153,49 @@ export default async function handler(req, res) {
 
   if (req.method !== 'POST') return res.status(405).json({ error: 'Usa POST' });
 
+  // Chat en vivo (streaming): devuelve el texto a medida que Gemini lo escribe.
+  // Body: { message, system?, history? }. Usa razonamiento bajo para responder rápido.
+  if (action === 'chat-stream') {
+    let started = false;
+    try {
+      const { message, system, history } = req.body || {};
+      if (!message || typeof message !== 'string') return res.status(400).json({ error: 'Falta el mensaje' });
+      const body = {
+        contents: [...(Array.isArray(history) ? history : []), { role: 'user', parts: [{ text: message }] }],
+        generationConfig: { thinkingConfig: { thinkingLevel: 'low' } },
+      };
+      if (system) body.systemInstruction = { parts: [{ text: String(system) }] };
+      const { response, model } = await callGemini(body, { stream: true });
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('X-Model', model);
+      res.status(200);
+      started = true;
+      const reader = response.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let nl;
+        while ((nl = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line.startsWith('data:')) continue;
+          try {
+            const t = replyText(JSON.parse(line.slice(5)), true);
+            if (t) res.write(t);
+          } catch { /* fragmento incompleto */ }
+        }
+      }
+      return res.end();
+    } catch (error) {
+      if (started) { res.write(`\n\n❌ ${error.message}`); return res.end(); }
+      return res.status(500).json({ error: error.message });
+    }
+  }
+
   // Chat / texto. Body: { message, system?, history?, json? }
   //   history: [{ role: 'user' | 'model', parts: [{ text }] }]
   //   json: true pide la respuesta en JSON puro.
@@ -159,7 +209,8 @@ export default async function handler(req, res) {
         contents: [...(Array.isArray(history) ? history : []), { role: 'user', parts: [{ text: message }] }],
       };
       if (system) body.systemInstruction = { parts: [{ text: String(system) }] };
-      if (json) body.generationConfig = { responseMimeType: 'application/json' };
+      body.generationConfig = { thinkingConfig: { thinkingLevel: 'low' } };
+      if (json) body.generationConfig.responseMimeType = 'application/json';
       const { data, model } = await callGemini(body);
       return res.status(200).json({ reply: replyText(data) || 'Sin respuesta', model });
     } catch (error) {
@@ -170,7 +221,7 @@ export default async function handler(req, res) {
   // Foto de comida. Body: el request de Gemini tal cual ({ contents: [...] }).
   if (action === 'analizar-foto') {
     try {
-      const { data } = await callGemini(req.body);
+      const { data } = await callGemini({ ...req.body, generationConfig: { thinkingConfig: { thinkingLevel: 'low' }, ...(req.body?.generationConfig || {}) } });
       return res.status(200).json(data);
     } catch (error) {
       return res.status(500).json({ error: error.message });
