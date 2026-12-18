@@ -1,3 +1,5 @@
+import { timingSafeEqual, createHash } from 'node:crypto';
+
 // Coach proxy: guarda la API key de Gemini fuera del navegador.
 //
 // Variables de entorno (Vercel):
@@ -13,6 +15,32 @@ const MODELS = (process.env.GEMINI_MODEL || 'gemini-flash-latest,gemini-flash-li
   .filter(Boolean);
 
 const API = 'https://generativelanguage.googleapis.com/v1beta/models';
+
+// ── Supabase (sincronización de la app) ──
+//   SUPABASE_URL          https://xxxx.supabase.co
+//   SUPABASE_SECRET_KEY   clave secreta (sb_secret_...) o service_role. Nunca va al navegador.
+//   COACH_PIN             PIN que pide la app para leer/escribir tus datos.
+
+function pinOk(req) {
+  const expected = process.env.COACH_PIN;
+  const given = req.headers['x-coach-pin'];
+  if (!expected || typeof given !== 'string') return false;
+  const a = createHash('sha256').update(given).digest();
+  const b = createHash('sha256').update(expected).digest();
+  return timingSafeEqual(a, b);
+}
+
+async function supa(path, init = {}) {
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_KEY;
+  if (!url || !key) throw new Error('Falta configurar Supabase en el servidor');
+  const headers = { 'Content-Type': 'application/json', apikey: key, ...(init.headers || {}) };
+  if (key.startsWith('eyJ')) headers.Authorization = `Bearer ${key}`; // claves JWT antiguas
+  const r = await fetch(`${url.replace(/\/$/, '')}/rest/v1/${path}`, { ...init, headers });
+  const text = await r.text();
+  if (!r.ok) throw new Error(`Supabase ${r.status}: ${text.slice(0, 200)}`);
+  return text ? JSON.parse(text) : null;
+}
 
 // Prueba cada modelo en orden. Si uno no existe (404) o está saturado (429/5xx),
 // pasa al siguiente.
@@ -44,13 +72,36 @@ function replyText(data) {
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, GET, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-coach-pin');
   if (req.method === 'OPTIONS') return res.status(200).end();
 
   const { action } = req.query;
 
   // Salud: GET /api/proxy?action=ping
   if (action === 'ping') return res.status(200).json({ ok: true, models: MODELS });
+
+  // Sincronización: un documento JSON con todos los datos de la app.
+  if (action === 'sync-get' || action === 'sync-put') {
+    if (!pinOk(req)) return res.status(401).json({ error: 'PIN incorrecto' });
+    try {
+      if (action === 'sync-get') {
+        const rows = await supa('coach_data?id=eq.main&select=data,updated_at');
+        return res.status(200).json(rows && rows[0] ? rows[0] : { data: null, updated_at: null });
+      }
+      if (req.method !== 'POST') return res.status(405).json({ error: 'Usa POST' });
+      const { data } = req.body || {};
+      if (!data || typeof data !== 'object') return res.status(400).json({ error: 'Faltan los datos' });
+      const updated_at = new Date().toISOString();
+      await supa('coach_data?on_conflict=id', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify({ id: 'main', data, updated_at }),
+      });
+      return res.status(200).json({ ok: true, updated_at });
+    } catch (error) {
+      return res.status(500).json({ error: error.message });
+    }
+  }
 
   if (req.method !== 'POST') return res.status(405).json({ error: 'Usa POST' });
 
@@ -85,7 +136,7 @@ export default async function handler(req, res) {
     }
   }
 
-  // Las acciones viejas de Supabase (comidas, agua, hábitos) se retiraron:
-  // el proyecto de Supabase quedó pausado y la app nueva guarda los datos en el teléfono.
+  // Las acciones viejas de Supabase (comidas, agua, hábitos) se retiraron;
+  // ahora todo va en sync-get / sync-put.
   return res.status(410).json({ error: 'Acción retirada o no reconocida' });
 }
