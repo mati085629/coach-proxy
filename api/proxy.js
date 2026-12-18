@@ -33,7 +33,7 @@ function pinOk(req) {
 async function supa(path, init = {}) {
   const url = process.env.SUPABASE_URL;
   const key = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_KEY;
-  if (!url || !key) throw new Error('Falta configurar Supabase en el servidor');
+  if (!url || !key) throw new Error('Falta configurar la base de datos en el servidor');
   const headers = { 'Content-Type': 'application/json', apikey: key, ...(init.headers || {}) };
   if (key.startsWith('eyJ')) headers.Authorization = `Bearer ${key}`; // claves JWT antiguas
   const r = await fetch(`${url.replace(/\/$/, '')}/rest/v1/${path}`, { ...init, headers });
@@ -69,6 +69,41 @@ function replyText(data) {
   return parts.filter((p) => p.text && !p.thought).map((p) => p.text).join('').trim();
 }
 
+// ── Almacenamiento: Redis (Upstash, creado desde Vercel → Storage) o Supabase ──
+const REDIS_URL = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
+const REDIS_TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+const REDIS_KEY = 'coach_data:main';
+
+async function redis(cmd, body) {
+  const r = await fetch(`${REDIS_URL.replace(/\/$/, '')}/${cmd}`, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { Authorization: `Bearer ${REDIS_TOKEN}` },
+    body,
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || d.error) throw new Error(`Redis: ${d.error || r.status}`);
+  return d.result;
+}
+
+const store = {
+  async get() {
+    if (REDIS_URL && REDIS_TOKEN) {
+      const v = await redis(`get/${REDIS_KEY}`);
+      return v ? JSON.parse(v) : { data: null, updated_at: null };
+    }
+    const rows = await supa('coach_data?id=eq.main&select=data,updated_at');
+    return rows && rows[0] ? rows[0] : { data: null, updated_at: null };
+  },
+  async put(data, updated_at) {
+    if (REDIS_URL && REDIS_TOKEN) return redis(`set/${REDIS_KEY}`, JSON.stringify({ data, updated_at }));
+    return supa('coach_data?on_conflict=id', {
+      method: 'POST',
+      headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify({ id: 'main', data, updated_at }),
+    });
+  },
+};
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, GET, OPTIONS');
@@ -84,19 +119,12 @@ export default async function handler(req, res) {
   if (action === 'sync-get' || action === 'sync-put') {
     if (!pinOk(req)) return res.status(401).json({ error: 'PIN incorrecto' });
     try {
-      if (action === 'sync-get') {
-        const rows = await supa('coach_data?id=eq.main&select=data,updated_at');
-        return res.status(200).json(rows && rows[0] ? rows[0] : { data: null, updated_at: null });
-      }
+      if (action === 'sync-get') return res.status(200).json(await store.get());
       if (req.method !== 'POST') return res.status(405).json({ error: 'Usa POST' });
       const { data } = req.body || {};
       if (!data || typeof data !== 'object') return res.status(400).json({ error: 'Faltan los datos' });
       const updated_at = new Date().toISOString();
-      await supa('coach_data?on_conflict=id', {
-        method: 'POST',
-        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-        body: JSON.stringify({ id: 'main', data, updated_at }),
-      });
+      await store.put(data, updated_at);
       return res.status(200).json({ ok: true, updated_at });
     } catch (error) {
       return res.status(500).json({ error: error.message });

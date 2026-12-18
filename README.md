@@ -12,5 +12,7 @@ Servidor (Vercel) de la app **Mati Coach**. Guarda la API key de Gemini fuera de
 - `POST ?action=analizar-foto` con el body de Gemini (`{ contents: [...] }`) → respuesta cruda de Gemini
 - `GET ?action=sync-get` y `POST ?action=sync-put` (`{ data }`), con el header `x-coach-pin` → sincronización con Supabase.
 
-## Supabase
-Variables: `SUPABASE_URL`, `SUPABASE_SECRET_KEY` (o la `service_role`), `COACH_PIN`. Tabla (ver `supabase.sql`).
+## Base de datos
+Opción 1 (la que se usa): Upstash Redis creado desde Vercel → Storage, que pone solo `KV_REST_API_URL` y `KV_REST_API_TOKEN`. Más `COACH_PIN`.
+
+Opción 2: Supabase. Variables: `SUPABASE_URL`, `SUPABASE_SECRET_KEY` (o la `service_role`), `COACH_PIN`. Tabla (ver `supabase.sql`).
