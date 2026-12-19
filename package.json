@@ -1,5 +1,8 @@
 {
   "name": "coach-proxy",
   "version": "1.0.0",
-  "type": "module"
+  "type": "module",
+  "dependencies": {
+    "web-push": "^4.0.0"
+  }
 }

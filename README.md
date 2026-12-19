@@ -28,3 +28,11 @@ Para que nadie más gaste la cuota de Gemini (se guarda en el mismo Redis):
 | `RATE_LIMIT_DAY` | 200 | Pedidos por día entre todos los que no tienen PIN |
 
 Al pasarse responde 429. Si Redis no está configurado, no limita.
+
+## Recordatorio diario (push)
+
+- `api/cron.js` corre todos los días a las 22:00 UTC (5 pm en Colombia; Vercel Hobby lo puede correr dentro de esa hora). Ver `vercel.json`.
+- Lee los datos sincronizados y manda un solo aviso: entrenar (si vas atrasado en la semana), agua, proteína o hábitos pendientes. Si todo está al día, no manda nada. Máximo uno por día.
+- Las llaves VAPID se crean solas y se guardan en Redis (`push:vapid`). Las suscripciones van en `push:subs`.
+- Acciones: `push-key` (llave pública), `push-sub`, `push-unsub`, `push-test` (estas tres con `x-coach-pin`).
+- Opcional: `CRON_SECRET` para que solo Vercel pueda llamar `/api/cron`.
