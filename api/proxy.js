@@ -14,6 +14,12 @@ const MODELS = (process.env.GEMINI_MODEL || 'gemini-flash-latest,gemini-flash-li
   .map((m) => m.trim())
   .filter(Boolean);
 
+// Para el chat se prefiere el modelo "lite", que responde mucho más rápido.
+const CHAT_MODELS = (process.env.GEMINI_CHAT_MODEL || 'gemini-flash-lite-latest,gemini-flash-latest')
+  .split(',')
+  .map((m) => m.trim())
+  .filter(Boolean);
+
 const API = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 // ── Supabase (sincronización de la app) ──
@@ -51,7 +57,7 @@ async function callGemini(body, opts = {}) {
   let lastError = 'Sin modelos configurados';
   // Cada modelo se intenta hasta 2 veces (Google a veces responde 503 "ocupado")
   // y con un límite de 25 s para no dejar la app colgada.
-  const attempts = MODELS.flatMap((m) => [m, m]);
+  const attempts = (opts.models || MODELS).flatMap((m) => [m, m]);
   for (let i = 0; i < attempts.length; i++) {
     const model = attempts[i];
     if (i > 0) await new Promise((z) => setTimeout(z, 800));
@@ -133,7 +139,7 @@ export default async function handler(req, res) {
   const { action } = req.query;
 
   // Salud: GET /api/proxy?action=ping
-  if (action === 'ping') return res.status(200).json({ ok: true, models: MODELS });
+  if (action === 'ping') return res.status(200).json({ ok: true, models: MODELS, chat: CHAT_MODELS });
 
   // Sincronización: un documento JSON con todos los datos de la app.
   if (action === 'sync-get' || action === 'sync-put') {
@@ -165,7 +171,7 @@ export default async function handler(req, res) {
         generationConfig: { thinkingConfig: { thinkingLevel: 'low' } },
       };
       if (system) body.systemInstruction = { parts: [{ text: String(system) }] };
-      const { response, model } = await callGemini(body, { stream: true });
+      const { response, model } = await callGemini(body, { stream: true, models: CHAT_MODELS });
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache, no-transform');
       res.setHeader('X-Model', model);
@@ -211,7 +217,7 @@ export default async function handler(req, res) {
       if (system) body.systemInstruction = { parts: [{ text: String(system) }] };
       body.generationConfig = { thinkingConfig: { thinkingLevel: 'low' } };
       if (json) body.generationConfig.responseMimeType = 'application/json';
-      const { data, model } = await callGemini(body);
+      const { data, model } = await callGemini(body, { models: CHAT_MODELS });
       return res.status(200).json({ reply: replyText(data) || 'Sin respuesta', model });
     } catch (error) {
       return res.status(500).json({ error: error.message });
