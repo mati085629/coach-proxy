@@ -130,6 +130,37 @@ const store = {
   },
 };
 
+// ── Límite de uso de Gemini ──
+// Sin el PIN correcto: RATE_LIMIT pedidos por hora por IP (40 por defecto) y
+// RATE_LIMIT_DAY pedidos por día entre todos los anónimos (200 por defecto).
+// Con el PIN (la app de mati): RATE_LIMIT_PIN por hora (400 por defecto).
+// Si Redis no está configurado o falla, no bloquea.
+const LIM_ANON = Number(process.env.RATE_LIMIT || 40);
+const LIM_DAY = Number(process.env.RATE_LIMIT_DAY || 200);
+const LIM_PIN = Number(process.env.RATE_LIMIT_PIN || 400);
+
+async function hit(key, ttl) {
+  const n = await redis(`incr/${key}`);
+  if (n === 1) await redis(`expire/${key}/${ttl}`);
+  return n;
+}
+
+async function overLimit(req) {
+  if (!REDIS_URL || !REDIS_TOKEN) return null;
+  try {
+    const hour = Math.floor(Date.now() / 3600e3);
+    if (pinOk(req)) return (await hit(`rl:pin:${hour}`, 3700)) > LIM_PIN ? 'Llegaste al límite de la hora, espera un rato' : null;
+    const ip = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'x').split(',')[0].trim();
+    const id = createHash('sha256').update(ip).digest('hex').slice(0, 16);
+    if ((await hit(`rl:ip:${id}:${hour}`, 3700)) > LIM_ANON) return 'Demasiados pedidos, intenta en un rato';
+    const day = Math.floor(Date.now() / 864e5);
+    if ((await hit(`rl:day:${day}`, 90000)) > LIM_DAY) return 'El coach llegó al límite de hoy';
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, GET, OPTIONS');
@@ -158,6 +189,9 @@ export default async function handler(req, res) {
   }
 
   if (req.method !== 'POST') return res.status(405).json({ error: 'Usa POST' });
+
+  const limited = await overLimit(req);
+  if (limited) return res.status(429).json({ error: limited });
 
   // Chat en vivo (streaming): devuelve el texto a medida que Gemini lo escribe.
   // Body: { message, system?, history? }. Usa razonamiento bajo para responder rápido.
