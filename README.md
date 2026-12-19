@@ -29,10 +29,11 @@ Para que nadie más gaste la cuota de Gemini (se guarda en el mismo Redis):
 
 Al pasarse responde 429. Si Redis no está configurado, no limita.
 
-## Recordatorio diario (push)
+## Avisos push (con la app cerrada)
 
-- `api/cron.js` corre todos los días a las 22:00 UTC (5 pm en Colombia; Vercel Hobby lo puede correr dentro de esa hora). Ver `vercel.json`.
-- Lee los datos sincronizados y manda un solo aviso: entrenar (si vas atrasado en la semana), agua, proteína o hábitos pendientes. Si todo está al día, no manda nada. Máximo uno por día.
+- `api/cron.js` corre 8 veces al día (ver `vercel.json`, horas en UTC). Según la hora de Colombia elige el turno: 7 am buenos días, 10 am y 3 pm agua, 1 pm almuerzo, 5 pm entreno, 7 pm resumen (solo domingo), 8 pm proteína, 9 pm hábitos. En el plan Hobby de Vercel cada uno puede llegar dentro de esa hora.
+- Cada turno lee los datos sincronizados y solo avisa si hace falta (ej. el de agua no llega si vas bien). Máximo uno por turno por día.
+- Desde la app (Ajustes) se apagan tipos de aviso; se guardan en `settings.pushOff`.
 - Las llaves VAPID se crean solas y se guardan en Redis (`push:vapid`). Las suscripciones van en `push:subs`.
 - Acciones: `push-key` (llave pública), `push-sub`, `push-unsub`, `push-test` (estas tres con `x-coach-pin`).
 - Opcional: `CRON_SECRET` para que solo Vercel pueda llamar `/api/cron`.

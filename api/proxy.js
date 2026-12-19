@@ -165,9 +165,16 @@ function bogota(d = new Date()) {
   return { key: `${p.year}-${p.month}-${p.day}`, wd: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].indexOf(p.weekday), hour: +p.hour };
 }
 
-// Arma el aviso del día a partir de los datos sincronizados. null = no hace falta avisar.
-export function buildReminder(data, now = new Date()) {
-  if (!data) return null;
+// ── Avisos del día ──
+// El cron corre varias veces al día (vercel.json). Según la hora de Colombia elige el "turno"
+// y arma un aviso con los datos sincronizados. Si no hace falta avisar, no manda nada.
+// Tipos (se pueden apagar desde la app: settings.pushOff): manana, agua, comida, entreno, habitos, resumen.
+const SLOTS = { 7: 'manana', 10: 'agua1', 13: 'almuerzo', 15: 'agua2', 17: 'entreno', 19: 'resumen', 20: 'cena', 21: 'noche' };
+const SLOT_TYPE = { manana: 'manana', agua1: 'agua', agua2: 'agua', almuerzo: 'comida', cena: 'comida', entreno: 'entreno', resumen: 'resumen', noche: 'habitos' };
+const pick = (arr, seed) => arr[Math.abs(seed) % arr.length];
+const r1 = (n) => Math.round(n * 10) / 10;
+
+export function dayStats(data, now = new Date()) {
   const t = bogota(now);
   const keyOf = (ms) => bogota(new Date(ms)).key;
   const ws = Array.isArray(data.workouts) ? data.workouts : [];
@@ -176,43 +183,86 @@ export function buildReminder(data, now = new Date()) {
   for (let i = 0; i <= t.wd; i++) weekKeys.push(bogota(new Date(now.getTime() - i * 864e5)).key);
   const done = weekKeys.filter((k) => days.has(k)).length;
   const target = (data.profile && +data.profile.dias) || 4;
-  const left = 7 - t.wd; // días que quedan contando hoy
   const need = target - done;
-  if (!days.has(t.key) && need > 0 && need >= left - 1) {
-    const rs = Array.isArray(data.routines) ? data.routines : [];
-    let last = null;
-    for (let i = ws.length - 1; i >= 0; i--) if (ws[i].routineId) { last = ws[i].routineId; break; }
-    const next = rs.length ? rs[(rs.findIndex((r) => r.id === last) + 1) % rs.length] : null;
-    return { title: '💪 Hoy toca entrenar', body: `Llevas ${done}/${target} esta semana${next ? `. Te toca ${next.name}` : ''}.`, url: '/' };
-  }
+  const left = 7 - t.wd; // días que quedan contando hoy
+  const rs = Array.isArray(data.routines) ? data.routines : [];
+  let last = null;
+  for (let i = ws.length - 1; i >= 0; i--) if (ws[i].routineId) { last = ws[i].routineId; break; }
+  const next = rs.length ? rs[(rs.findIndex((r) => r.id === last) + 1) % rs.length] : null;
+  const lastStart = ws.reduce((m, w) => Math.max(m, w.start || 0), 0);
+  const idle = lastStart ? Math.floor((now.getTime() - lastStart) / 864e5) : null;
   const g = data._goals || {};
   const water = ((data.water || {})[t.key] || 0) / 1000;
-  const wGoal = +g.agua || 3;
-  if (water < wGoal * 0.6) return { title: '💧 Toma agua', body: `Vas en ${Math.round(water * 10) / 10} L de ${wGoal} L hoy.`, url: '/' };
   const meals = (data.meals || {})[t.key] || [];
   const prot = meals.reduce((a, m) => a + (+m.prot || 0), 0);
-  if (g.prot && prot < g.prot * 0.7) return { title: '🍗 Te falta proteína', body: `Llevas ${Math.round(prot)} g de ${g.prot} g. Mete algo de proteína en la cena.`, url: '/' };
+  const kcal = meals.reduce((a, m) => a + (+m.cal || 0), 0);
   const hs = Array.isArray(data.habits) ? data.habits : [];
   const log = (data.habitLog || {})[t.key] || [];
   const pend = hs.filter((h) => log.indexOf(h.id) < 0);
-  if (pend.length) return { title: '✅ Hábitos de hoy', body: `Te faltan ${pend.length}: ${pend.slice(0, 3).map((h) => h.name).join(', ')}.`, url: '/' };
+  const weekWs = ws.filter((w) => weekKeys.includes(keyOf(w.start)));
+  let vol = 0, sets = 0;
+  weekWs.forEach((w) => (w.exercises || []).forEach((e) => (e.sets || []).forEach((st) => { if (st.kind !== 'C') { sets++; vol += (+st.a || 0) * (+st.b || 0); } })));
+  return {
+    t, trainedToday: days.has(t.key), done, target, need, left, next, idle,
+    wGoal: +g.agua || 3, pGoal: +g.prot || 0, kGoal: +g.cal || +g.kcal || 0,
+    water, prot, kcal, meals: meals.length, habits: hs.length, pend, vol: Math.round(vol), sets,
+  };
+}
+
+export function buildReminder(data, slot, now = new Date()) {
+  if (!data || !slot) return null;
+  const off = (data.settings && Array.isArray(data.settings.pushOff)) ? data.settings.pushOff : [];
+  if (off.includes(SLOT_TYPE[slot])) return null;
+  const s = dayStats(data, now);
+  const seed = now.getUTCDate() + now.getUTCMonth() * 31;
+  const trainDay = !s.trainedToday && s.need > 0 && s.need >= s.left - 1;
+  const msg = (title, body) => ({ title, body, url: '/', tag: slot });
+
+  if (slot === 'manana') {
+    const hi = pick(['☀️ Buenos días, máquina', '☀️ Arrancamos', '☀️ Nuevo día, nueva versión', '☀️ A darle hoy'], seed);
+    const plan = trainDay ? `Hoy toca ${s.next ? s.next.name : 'entrenar'}` : s.need <= 0 ? 'Semana de entrenos cumplida 🔥' : `Llevas ${s.done}/${s.target} entrenos esta semana${s.next ? `, el próximo es ${s.next.name}` : ''}`;
+    const metas = [s.pGoal ? `${s.pGoal} g de proteína` : '', `${s.wGoal} L de agua`, s.habits ? `${s.habits} hábitos` : ''].filter(Boolean).join(', ');
+    const lunes = s.t.wd === 0 ? ' ⚖️ Es lunes: pésate en ayunas y anótalo.' : '';
+    return msg(hi, `${plan}. Meta de hoy: ${metas}.${lunes}`);
+  }
+  if (slot === 'agua1' && s.water < s.wGoal * 0.25) return msg('💧 Arranca con el agua', `Llevas ${r1(s.water)} L de ${s.wGoal} L. Tómate un vaso ya.`);
+  if (slot === 'agua2' && s.water < s.wGoal * 0.5) return msg('💧 Vas corto de agua', `Llevas ${r1(s.water)} L y ya es media tarde. Te faltan ${r1(s.wGoal - s.water)} L.`);
+  if (slot === 'almuerzo') {
+    if (!s.meals) return msg('🍽️ ¿Ya almorzaste?', 'Regístralo con una foto y el coach te saca los macros.');
+    if (s.pGoal && s.prot < s.pGoal * 0.35) return msg('🍗 Mete proteína al almuerzo', `Llevas ${Math.round(s.prot)} g de ${s.pGoal} g.`);
+  }
+  if (slot === 'entreno') {
+    if (trainDay) return msg(pick(['💪 Hoy toca entrenar', '🏋️ Hora del gym', '💪 No lo dejes para mañana'], seed), `Llevas ${s.done}/${s.target} esta semana${s.next ? `. Te toca ${s.next.name}` : ''}.`);
+    if (!s.trainedToday && s.idle !== null && s.idle >= 3) return msg('⏰ Llevas días sin entrenar', `Van ${s.idle} días desde tu último entreno. Aunque sea uno corto hoy.`);
+  }
+  if (slot === 'resumen' && s.t.wd === 6) {
+    const ok = s.done >= s.target;
+    return msg(ok ? '🏆 Semana cumplida' : '📊 Tu semana', `${s.done}/${s.target} entrenos, ${s.sets} series y ${s.vol.toLocaleString('es-CO')} kg de volumen. ${ok ? 'Así se hace.' : 'La próxima la cerramos completa.'}`);
+  }
+  if (slot === 'cena' && s.pGoal && s.prot < s.pGoal * 0.8 && s.meals) return msg('🍗 Te falta proteína', `Llevas ${Math.round(s.prot)} g de ${s.pGoal} g. Te faltan ${Math.round(s.pGoal - s.prot)} g para la cena.`);
+  if (slot === 'noche' && s.habits) {
+    if (s.pend.length) return msg('✅ Cierra el día', `${s.pend.length === 1 ? 'Te falta 1 hábito' : `Te faltan ${s.pend.length} hábitos`}: ${s.pend.slice(0, 3).map((h) => h.name).join(', ')}.`);
+    return msg('🔥 Día completo', pick(['Cumpliste todos tus hábitos hoy. A descansar.', 'Todos los hábitos listos. Así se construye el físico.', 'Hábitos al 100%. Mañana igual.'], seed));
+  }
   return null;
 }
 
-// Lo llama el cron de Vercel una vez al día (api/cron.js).
-export async function runPushCron(force = false) {
+// Lo llama el cron de Vercel varias veces al día (api/cron.js).
+export async function runPushCron(slotArg) {
   if (!REDIS_URL || !REDIS_TOKEN) return { skipped: 'sin redis' };
   const t = bogota();
-  if (!force) {
-    const first = await redis(`set/push:cron:${t.key}/1/NX/EX/90000`);
-    if (first !== 'OK') return { skipped: 'ya se envió hoy' };
+  const slot = slotArg || SLOTS[t.hour];
+  if (!slot) return { skipped: `sin aviso a las ${t.hour}h` };
+  if (!slotArg) {
+    const first = await redis(`set/push:cron:${t.key}:${slot}/1/NX/EX/90000`);
+    if (first !== 'OK') return { skipped: 'ya se envió', slot };
   }
   const subs = await getSubs();
   if (!subs.length) return { skipped: 'sin celulares suscritos' };
   const { data } = await store.get();
-  const msg = buildReminder(data);
-  if (!msg) return { skipped: 'todo al día' };
-  return { msg, ...(await sendPush(msg, subs)) };
+  const msg = buildReminder(data, slot);
+  if (!msg) return { skipped: 'no hace falta', slot };
+  return { slot, msg, ...(await sendPush(msg, subs)) };
 }
 
 // ── Límite de uso de Gemini ──
@@ -282,7 +332,7 @@ export default async function handler(req, res) {
       if (req.method !== 'POST') return res.status(405).json({ error: 'Usa POST' });
       const sub = (req.body || {}).subscription;
       const subs = await getSubs();
-      if (action === 'push-test') return res.status(200).json(await sendPush({ title: '🔔 Avisos listos', body: 'Así te va a llegar el recordatorio de la tarde.', url: '/' }, sub && sub.endpoint ? subs.filter((s) => s.endpoint === sub.endpoint) : subs));
+      if (action === 'push-test') return res.status(200).json(await sendPush({ title: '🔔 Avisos listos', body: 'Te van a llegar avisos en la mañana, con el agua, las comidas, el entreno y en la noche.', url: '/' }, sub && sub.endpoint ? subs.filter((s) => s.endpoint === sub.endpoint) : subs));
       if (!sub || typeof sub.endpoint !== 'string' || !/^https:\/\//.test(sub.endpoint) || !sub.keys) return res.status(400).json({ error: 'Suscripción inválida' });
       const rest = subs.filter((s) => s.endpoint !== sub.endpoint);
       if (action === 'push-sub') rest.push({ endpoint: sub.endpoint, keys: { p256dh: String(sub.keys.p256dh), auth: String(sub.keys.auth) } });
