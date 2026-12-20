@@ -131,6 +131,42 @@ const store = {
   },
 };
 
+// ── Respaldos automáticos (solo con Redis) ──
+// Antes de cada guardado copia lo que había: uno por hora (se guarda 3 días) y uno por día (se guarda 45 días).
+async function backup() {
+  if (!REDIS_URL || !REDIS_TOKEN) return;
+  const iso = new Date().toISOString();
+  const h = `${REDIS_KEY}:bk:h:${iso.slice(0, 13)}`, d = `${REDIS_KEY}:bk:d:${iso.slice(0, 10)}`;
+  const [eh, ed] = await Promise.all([redis(`exists/${h}`), redis(`exists/${d}`)]);
+  if (eh && ed) return;
+  const cur = await redis(`get/${REDIS_KEY}`);
+  if (!cur) return;
+  if (!eh) await redis(`set/${h}?EX=${3 * 86400}`, cur);
+  if (!ed) await redis(`set/${d}?EX=${45 * 86400}`, cur);
+}
+export function counts(data) {
+  const d = data || {};
+  const len = (x) => (Array.isArray(x) ? x.length : 0);
+  return {
+    entrenos: len(d.workouts), rutinas: len(d.routines), conversaciones: len(d.chats),
+    mensajes: (d.chats || []).reduce((a, c) => a + len(c && c.msgs), 0),
+    diasComida: Object.keys(d.meals || {}).length, habitos: len(d.habits), recetas: len(d.recipes),
+  };
+}
+async function listBackups() {
+  if (!REDIS_URL || !REDIS_TOKEN) return [];
+  const keys = (await redis(`keys/${REDIS_KEY}:bk:*`)) || [];
+  keys.sort().reverse();
+  const out = [];
+  for (const k of keys.slice(0, 40)) {
+    const v = await redis(`get/${k}`);
+    if (!v) continue;
+    const j = JSON.parse(v);
+    out.push({ k: k.slice(REDIS_KEY.length + 1), updated_at: j.updated_at, bytes: v.length, ...counts(j.data) });
+  }
+  return out;
+}
+
 // ── Notificaciones push (llegan con la app cerrada) ──
 // Las llaves VAPID se crean solas la primera vez y se guardan en Redis.
 // Las suscripciones (una por celular) se guardan en push:subs, protegidas con el PIN.
@@ -308,14 +344,22 @@ export default async function handler(req, res) {
   if (action === 'ping') return res.status(200).json({ ok: true, models: MODELS, chat: CHAT_MODELS });
 
   // Sincronización: un documento JSON con todos los datos de la app.
-  if (action === 'sync-get' || action === 'sync-put') {
+  if (action === 'sync-get' || action === 'sync-put' || action === 'sync-backups' || action === 'sync-backup') {
     if (!pinOk(req)) return res.status(401).json({ error: 'PIN incorrecto' });
     try {
       if (action === 'sync-get') return res.status(200).json(await store.get());
+      if (action === 'sync-backups') return res.status(200).json({ backups: await listBackups() });
+      if (action === 'sync-backup') {
+        const k = String(req.query.k || '');
+        if (!/^bk:[hd]:[0-9T-]+$/.test(k)) return res.status(400).json({ error: 'Respaldo inválido' });
+        const v = await redis(`get/${REDIS_KEY}:${k}`);
+        return v ? res.status(200).json(JSON.parse(v)) : res.status(404).json({ error: 'Ese respaldo ya no existe' });
+      }
       if (req.method !== 'POST') return res.status(405).json({ error: 'Usa POST' });
       const { data } = req.body || {};
       if (!data || typeof data !== 'object') return res.status(400).json({ error: 'Faltan los datos' });
       const updated_at = new Date().toISOString();
+      await backup().catch(() => {});
       await store.put(data, updated_at);
       return res.status(200).json({ ok: true, updated_at });
     } catch (error) {
