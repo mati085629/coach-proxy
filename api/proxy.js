@@ -344,10 +344,11 @@ export default async function handler(req, res) {
   if (action === 'ping') return res.status(200).json({ ok: true, models: MODELS, chat: CHAT_MODELS });
 
   // Sincronización: un documento JSON con todos los datos de la app.
-  if (action === 'sync-get' || action === 'sync-put' || action === 'sync-backups' || action === 'sync-backup') {
+  if (action === 'sync-get' || action === 'sync-head' || action === 'sync-put' || action === 'sync-backups' || action === 'sync-backup') {
     if (!pinOk(req)) return res.status(401).json({ error: 'PIN incorrecto' });
     try {
       if (action === 'sync-get') return res.status(200).json(await store.get());
+      if (action === 'sync-head') { const v = await store.get(); return res.status(200).json({ updated_at: v.updated_at || null }); }
       if (action === 'sync-backups') return res.status(200).json({ backups: await listBackups() });
       if (action === 'sync-backup') {
         const k = String(req.query.k || '');
