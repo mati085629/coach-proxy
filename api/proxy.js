@@ -37,6 +37,30 @@ function pinOk(req) {
   return timingSafeEqual(a, b);
 }
 
+// ── Cuenta de la app (Supabase Auth del proyecto mati-coach) ──
+// La app manda "Authorization: Bearer <token de sesión>". Lo verificamos con Supabase y nos da el id del usuario.
+// La URL y la clave publicable son públicas (las usa la app); se pueden cambiar con APP_SUPABASE_URL / APP_SUPABASE_KEY.
+const APP_SB_URL = process.env.APP_SUPABASE_URL || 'https://vuittdesxmbcixshdppx.supabase.co';
+const APP_SB_KEY = process.env.APP_SUPABASE_KEY || 'sb_publishable_ptWwBI4k8XcDTKxetw9G1w_xjmBJO_v';
+const userCache = new Map();
+export async function appUser(req) {
+  const h = String(req.headers.authorization || '');
+  if (!/^Bearer [\w-]+\.[\w-]+\.[\w-]+$/.test(h)) return null;
+  const tok = h.slice(7);
+  const c = userCache.get(tok);
+  if (c && c.exp > Date.now()) return c.user;
+  try {
+    const r = await fetch(`${APP_SB_URL}/auth/v1/user`, { headers: { apikey: APP_SB_KEY, Authorization: h } });
+    if (!r.ok) return null;
+    const u = await r.json();
+    if (!u || !/^[0-9a-f-]{36}$/.test(u.id)) return null;
+    const user = { id: u.id };
+    if (userCache.size > 200) userCache.clear();
+    userCache.set(tok, { user, exp: Date.now() + 5 * 60e3 });
+    return user;
+  } catch { return null; }
+}
+
 async function supa(path, init = {}) {
   const url = process.env.SUPABASE_URL;
   const key = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_KEY;
@@ -178,20 +202,24 @@ async function vapid() {
   v = await redis('get/push:vapid'); // por si otro pedido la creó al mismo tiempo
   return JSON.parse(v);
 }
-async function getSubs() { const v = await redis('get/push:subs'); return v ? JSON.parse(v) : []; }
-async function setSubs(list) { return redis('set/push:subs', JSON.stringify(list)); }
+// Sin cuenta (sistema viejo con PIN): push:subs. Con cuenta: push:subs:u:<id>, y la lista de cuentas en push:users.
+const subsKey = (uid) => (uid ? `push:subs:u:${uid}` : 'push:subs');
+async function getSubs(uid) { const v = await redis(`get/${subsKey(uid)}`); return v ? JSON.parse(v) : []; }
+async function setSubs(list, uid) { return redis(`set/${subsKey(uid)}`, JSON.stringify(list)); }
+async function getUsers() { const v = await redis('get/push:users'); return v ? JSON.parse(v) : []; }
+async function addUser(uid) { const l = await getUsers(); if (!l.includes(uid)) { l.push(uid); await redis('set/push:users', JSON.stringify(l.slice(-50))); } }
 
-export async function sendPush(payload, subs) {
+export async function sendPush(payload, subs, uid) {
   const k = await vapid();
   webpush.setVapidDetails('https://mati-coach.vercel.app', k.publicKey, k.privateKey);
-  subs = subs || (await getSubs());
+  subs = subs || (await getSubs(uid));
   const keep = [];
   let sent = 0;
   for (const s of subs) {
     try { await webpush.sendNotification(s, JSON.stringify(payload), { TTL: 6 * 3600 }); sent++; keep.push(s); }
     catch (e) { if (e.statusCode !== 404 && e.statusCode !== 410) keep.push(s); }
   }
-  if (keep.length !== subs.length) await setSubs(keep);
+  if (keep.length !== subs.length) await setSubs(keep, uid);
   return { sent, total: subs.length };
 }
 
@@ -293,12 +321,26 @@ export async function runPushCron(slotArg) {
     const first = await redis(`set/push:cron:${t.key}:${slot}/1/NX/EX/90000`);
     if (first !== 'OK') return { skipped: 'ya se envió', slot };
   }
+  const out = { slot, sent: [] };
+  // Cuentas: cada una con su resumen (push:state:u:<id>) que la app manda al sincronizar.
+  for (const uid of await getUsers()) {
+    try {
+      const subs = await getSubs(uid);
+      if (!subs.length) continue;
+      const st = await redis(`get/push:state:u:${uid}`);
+      const msg = buildReminder(st ? JSON.parse(st) : null, slot);
+      if (msg) out.sent.push({ msg, ...(await sendPush(msg, subs, uid)) });
+    } catch (e) { out.sent.push({ error: e.message }); }
+  }
+  // Sistema viejo (PIN): mientras queden celulares suscritos ahí.
   const subs = await getSubs();
-  if (!subs.length) return { skipped: 'sin celulares suscritos' };
-  const { data } = await store.get();
-  const msg = buildReminder(data, slot);
-  if (!msg) return { skipped: 'no hace falta', slot };
-  return { slot, msg, ...(await sendPush(msg, subs)) };
+  if (subs.length) {
+    const { data } = await store.get();
+    const msg = buildReminder(data, slot);
+    if (msg) out.sent.push({ msg, ...(await sendPush(msg, subs)) });
+  }
+  if (!out.sent.length) out.skipped = 'no hace falta';
+  return out;
 }
 
 // ── Límite de uso de Gemini ──
@@ -321,6 +363,8 @@ async function overLimit(req) {
   try {
     const hour = Math.floor(Date.now() / 3600e3);
     if (pinOk(req)) return (await hit(`rl:pin:${hour}`, 3700)) > LIM_PIN ? 'Llegaste al límite de la hora, espera un rato' : null;
+    const u = await appUser(req);
+    if (u) return (await hit(`rl:u:${u.id}:${hour}`, 3700)) > LIM_PIN ? 'Llegaste al límite de la hora, espera un rato' : null;
     const ip = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'x').split(',')[0].trim();
     const id = createHash('sha256').update(ip).digest('hex').slice(0, 16);
     if ((await hit(`rl:ip:${id}:${hour}`, 3700)) > LIM_ANON) return 'Demasiados pedidos, intenta en un rato';
@@ -335,7 +379,7 @@ async function overLimit(req) {
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, GET, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-coach-pin');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-coach-pin, Authorization');
   if (req.method === 'OPTIONS') return res.status(200).end();
 
   const { action } = req.query;
@@ -369,19 +413,35 @@ export default async function handler(req, res) {
   }
 
   // Push: llave pública (sin PIN), y suscribir / probar (con PIN).
-  if (action === 'push-key' || action === 'push-sub' || action === 'push-unsub' || action === 'push-test') {
+  if (action === 'push-key' || action === 'push-sub' || action === 'push-unsub' || action === 'push-test' || action === 'push-state') {
     if (!REDIS_URL || !REDIS_TOKEN) return res.status(503).json({ error: 'Falta la base de datos (Redis)' });
     try {
       if (action === 'push-key') return res.status(200).json({ key: (await vapid()).publicKey });
-      if (!pinOk(req)) return res.status(401).json({ error: 'PIN incorrecto' });
+      const user = pinOk(req) ? null : await appUser(req);
+      if (!user && !pinOk(req)) return res.status(401).json({ error: 'Entra con tu cuenta' });
+      const uid = user ? user.id : '';
       if (req.method !== 'POST') return res.status(405).json({ error: 'Usa POST' });
+      if (action === 'push-state') {
+        const st = (req.body || {}).state;
+        if (!uid || !st || typeof st !== 'object') return res.status(400).json({ error: 'Faltan datos' });
+        const txt = JSON.stringify(st);
+        if (txt.length > 200e3) return res.status(413).json({ error: 'Muy grande' });
+        await redis(`set/push:state:u:${uid}`, txt);
+        return res.status(200).json({ ok: true });
+      }
       const sub = (req.body || {}).subscription;
-      const subs = await getSubs();
-      if (action === 'push-test') return res.status(200).json(await sendPush({ title: '🔔 Avisos listos', body: 'Te van a llegar avisos en la mañana, con el agua, las comidas, el entreno y en la noche.', url: '/' }, sub && sub.endpoint ? subs.filter((s) => s.endpoint === sub.endpoint) : subs));
+      const subs = await getSubs(uid);
+      if (action === 'push-test') return res.status(200).json(await sendPush({ title: '🔔 Avisos listos', body: 'Te van a llegar avisos en la mañana, con el agua, las comidas, el entreno y en la noche.', url: '/' }, sub && sub.endpoint ? subs.filter((s) => s.endpoint === sub.endpoint) : subs, uid));
       if (!sub || typeof sub.endpoint !== 'string' || !/^https:\/\//.test(sub.endpoint) || !sub.keys) return res.status(400).json({ error: 'Suscripción inválida' });
       const rest = subs.filter((s) => s.endpoint !== sub.endpoint);
       if (action === 'push-sub') rest.push({ endpoint: sub.endpoint, keys: { p256dh: String(sub.keys.p256dh), auth: String(sub.keys.auth) } });
-      await setSubs(rest.slice(-10));
+      await setSubs(rest.slice(-10), uid);
+      if (uid && action === 'push-sub') {
+        await addUser(uid);
+        // si este celular estaba en la lista vieja (PIN), lo saco para que no le llegue doble
+        const old = await getSubs();
+        if (old.some((s) => s.endpoint === sub.endpoint)) await setSubs(old.filter((s) => s.endpoint !== sub.endpoint));
+      }
       return res.status(200).json({ ok: true, devices: rest.length });
     } catch (error) {
       return res.status(500).json({ error: error.message });
