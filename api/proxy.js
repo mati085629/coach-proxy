@@ -276,6 +276,13 @@ export function dayStats(data, now = new Date()) {
 export function buildReminder(data, slot, now = new Date()) {
   if (!data || !slot) return null;
   const off = (data.settings && Array.isArray(data.settings.pushOff)) ? data.settings.pushOff : [];
+  // Metas guiadas: la primera meta activa en la que hoy no ha avanzado (la app manda { title, step, min, last }).
+  const paso = off.includes('meta') ? null : (Array.isArray(data.plans) ? data.plans : []).find((p) => p && p.step && p.last !== bogota(now).key);
+  if (slot === 'noche' && paso) {
+    const n = off.includes('habitos') ? 0 : dayStats(data, now).pend.length;
+    return { title: '🎯 Tu paso de hoy sigue ahí', body: `${paso.step} (${paso.min} min). Si está difícil, el coach te lo hace más pequeño.${n ? ` También te ${n === 1 ? 'falta 1 hábito' : `faltan ${n} hábitos`}.` : ''}`, url: '/', tag: slot };
+  }
+  if (slot === 'manana' && paso && off.includes('manana')) return { title: '🎯 Tu paso de hoy', body: `${paso.step} (${paso.min} min)`, url: '/', tag: slot };
   if (off.includes(SLOT_TYPE[slot])) return null;
   const s = dayStats(data, now);
   const seed = now.getUTCDate() + now.getUTCMonth() * 31;
@@ -287,7 +294,7 @@ export function buildReminder(data, slot, now = new Date()) {
     const plan = trainDay ? `Hoy toca ${s.next ? s.next.name : 'entrenar'}` : s.need <= 0 ? 'Semana de entrenos cumplida 🔥' : `Llevas ${s.done}/${s.target} entrenos esta semana${s.next ? `, el próximo es ${s.next.name}` : ''}`;
     const metas = [s.pGoal ? `${s.pGoal} g de proteína` : '', `${s.wGoal} L de agua`, s.habits ? `${s.habits} hábitos` : ''].filter(Boolean).join(', ');
     const lunes = s.t.wd === 0 ? ' ⚖️ Es lunes: pésate en ayunas y anótalo.' : '';
-    return msg(hi, `${plan}. Meta de hoy: ${metas}.${lunes}`);
+    return msg(hi, `${paso ? `🎯 Tu paso: ${paso.step} (${paso.min} min). ` : ''}${plan}. Meta de hoy: ${metas}.${lunes}`);
   }
   if (slot === 'agua1' && s.water < s.wGoal * 0.25) return msg('💧 Arranca con el agua', `Llevas ${r1(s.water)} L de ${s.wGoal} L. Tómate un vaso ya.`);
   if (slot === 'agua2' && s.water < s.wGoal * 0.5) return msg('💧 Vas corto de agua', `Llevas ${r1(s.water)} L y ya es media tarde. Te faltan ${r1(s.wGoal - s.water)} L.`);

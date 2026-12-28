@@ -31,7 +31,7 @@ Al pasarse responde 429. Si Redis no está configurado, no limita.
 
 ## Avisos push (con la app cerrada)
 
-- `api/cron.js` corre 8 veces al día (ver `vercel.json`, horas en UTC). Según la hora de Colombia elige el turno: 7 am buenos días, 10 am y 3 pm agua, 1 pm almuerzo, 5 pm entreno, 7 pm resumen (solo domingo), 8 pm proteína, 9 pm hábitos. En el plan Hobby de Vercel cada uno puede llegar dentro de esa hora.
+- `api/cron.js` corre 8 veces al día (ver `vercel.json`, horas en UTC). Según la hora de Colombia elige el turno: 7 am buenos días, 10 am y 3 pm agua, 1 pm almuerzo, 5 pm entreno, 7 pm resumen (solo domingo), 8 pm proteína, 9 pm hábitos. El paso del día de las metas guiadas (`plans` en el estado que manda la app) va en el aviso de 7 am y en el de 9 pm si no se ha hecho. En el plan Hobby de Vercel cada uno puede llegar dentro de esa hora.
 - Cada turno lee los datos sincronizados y solo avisa si hace falta (ej. el de agua no llega si vas bien). Máximo uno por turno por día.
 - Desde la app (Ajustes) se apagan tipos de aviso; se guardan en `settings.pushOff`.
 - Las llaves VAPID se crean solas y se guardan en Redis (`push:vapid`). Las suscripciones van en `push:subs`.
