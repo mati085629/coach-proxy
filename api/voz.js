@@ -29,7 +29,7 @@ export default async function handler(req, res) {
   if (!allowed(req)) return res.status(404).end();
   if (req.method !== 'POST') return res.status(405).json({ error: 'Usa POST' });
   const { text, style, voice, model = MODELS[0] } = req.body || {};
-  if (typeof text !== 'string' || !text || text.length > 3000) return res.status(400).json({ error: 'Texto inválido' });
+  if (typeof text !== 'string' || !text || text.length > 4000) return res.status(400).json({ error: 'Texto inválido' });
   if (!/^[A-Z][a-z]+$/.test(voice || '') || !MODELS.includes(model)) return res.status(400).json({ error: 'Voz o modelo inválido' });
   const content = { type: 'text', text };
   if (style) content.annotations = [{ type: 'speech_metadata', style: String(style).slice(0, 600) }];
