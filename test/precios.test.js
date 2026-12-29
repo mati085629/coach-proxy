@@ -67,3 +67,11 @@ test('una tienda bloqueada no cuenta y el total solo suma lo que está en todas'
   assert.equal(r.tiendas.jumbo.ok, false); assert.ok(n <= 3);
   assert.equal(r.comunes, 1); assert.deepEqual(r.orden, ['olimpica', 'd1'].sort((x, y) => r.total[x].total - r.total[y].total));
 });
+
+test('suma lo que es una sola compra y busca la marca', async () => {
+  const r = await comparar([{ id: 'a', n: 'Arroz cocido', q: 1000, u: 'g' }, { id: 'b', n: 'Arroz', q: 1600, u: 'g' }], T, falso);
+  assert.equal(r.items.length, 1); assert.deepEqual(r.items[0].ids, ['a', 'b']); assert.deepEqual(r.items[0].base, { k: 'g', q: 1960 });
+  assert.equal(r.items[0].por.d1.costo, 5950);
+  assert.equal(regla('arroz diana 5 kg').b, 'arroz-diana');
+  assert.deepEqual(regla('Plátano maduro').extra, []);
+});

@@ -48,7 +48,7 @@ const R = [
   [/^bocadillo/, { b: 'bocadillo', si: /^bocadillo/ }],
   [/^cafe/, { b: 'cafe-molido', si: /^cafe/, no: /instant|bebida/, f: 0.06, comoGramos: 1 }],
   [/^caldo de pollo/, { b: 'caldo-gallina', si: /^caldo/, no: /desmenuz/, g: 11 }],
-  [/^carne de res \(lomo/, { b: 'punta-anca', si: /punta|lomo/, no: /cerdo|atun/, cat: CARNE }],
+  [/^carne de res \(lomo/, { b: 'punta-anca', si: /punta|lomo/, no: /cerdo|atun|fazenda/, cat: CARNE }],
   [/^carne de res para desmechar/, { b: 'falda-res', si: /falda|sobrebarriga/, no: /cerdo/, cat: CARNE }],
   [/^carne molida/, { b: 'carne-molida', si: /carne molida/, no: /cerdo|cordero|pollo|ternera|adobada|mascot|practicerdo|fusion|la fazenda/, cat: CARNE }],
   [/^cebolla larga/, { b: 'cebolla-larga', si: /^cebolla.*larga/, cat: FRUVER }],
@@ -117,6 +117,8 @@ export function tamano(nombre) {
   return out;
 }
 
+const DE_RECETA = /^(papa (pastusa|sabanera)|carne molida magra|muslos? de pollo sin piel|platano (maduro|verde)|avena en hojuelas|mani sin sal|pan integral|salsa de soya|caldo de pollo|tortillas de trigo)$/;
+
 export function regla(nombre) {
   const n = norm(nombre);
   if (NO_COMPARAR.test(n)) return null;
@@ -125,8 +127,12 @@ export function regla(nombre) {
   const limpio = n.replace(/^\d+(?:[.,]\d+)?\s*(kg|kilos?|g|gr|ml|l|lt|litros?|libras?|und|unidades)?\s+(de )?/, '').replace(/\s+x?\s?\d+(?:[.,]\d+)?\s*(kg|kilos?|g|grs?|ml|l|lts?|litros?|libras?|und|unidades|rollos)?$/, '');
   for (const [re, r] of R) {
     const m = re.exec(con) || re.exec(limpio);
-    // "arroz diana" o "leche deslactosada" piden algo más que la regla: se exige también eso.
-    if (m) return { ...r, extra: con.includes('(') || r.f || (/^(papa|carne|muslo|caldo|platano|avena|mani|pan|atun|cebolla|salsa|filete|jamon|yogur)/.test(limpio) && palabras(limpio).length <= 2) ? [] : palabras(limpio).filter((w) => !r.b.split('-').map(raiz).includes(w) && !r.si.test(w)) };
+    // "arroz diana" o "leche deslactosada" piden algo más que la regla: se busca y se exige también eso.
+    // Lo que viene de las recetas ya está descrito por la regla, así que solo cuenta lo que no sea una palabra suya.
+    if (m) {
+      const extra = con.includes('(') || r.f || DE_RECETA.test(limpio) ? [] : palabras(limpio).filter((w) => !r.b.split('-').map(raiz).includes(w) && !r.si.test(w));
+      return extra.length ? { ...r, b: [r.b, ...extra].join('-'), o: r.b, extra } : { ...r, extra };
+    }
   }
   const p = palabras(limpio);
   if (!p.length) return null;
@@ -203,7 +209,7 @@ export function elegir(candidatos, falta) {
       if (!c[k]) continue;
       const x = c.precio / c[k];
       if (sirven.length >= 4 && (x < med * 0.35 || x > med * 6)) continue;
-      const veces = c.suelto ? q / c[k] : Math.max(1, Math.ceil(q / c[k] - 0.05));
+      const veces = c.suelto ? q / c[k] : Math.max(1, Math.ceil(q / c[k] - 0.12));
       const costo = Math.round(c.precio * veces);
       if (!mejor || costo < mejor.costo || (costo === mejor.costo && x < mejor.x)) mejor = { costo, x, veces, c };
     }
@@ -245,8 +251,24 @@ async function buscar(tienda, slug) {
   return v;
 }
 
+// "Arroz" y "Arroz cocido", o la cebolla en gramos y en unidades, son una sola compra: se suman antes de contar paquetes.
+function juntar(items) {
+  const filas = [], ya = new Map();
+  for (const i of items) {
+    const r = regla(i.n), falta = r && necesita(i, r), key = r && `${r.b}|${r.extra.join()}`, f = r && ya.get(key);
+    if (f && falta && f.falta) {
+      let a = f.falta, b = falta;
+      if (a.k !== b.k && r.g) { if (a.k === 'und') a = { k: 'g', q: a.q * r.g }; if (b.k === 'und') b = { k: 'g', q: b.q * r.g }; }
+      if (a.k === b.k) { f.falta = { k: a.k, q: a.q + b.q }; f.ids.push(i.id); if (i.n.length < f.n.length) f.n = i.n; continue; }
+    }
+    const nueva = { id: i.id, ids: [i.id], n: i.n, r, falta, cand: {} };
+    filas.push(nueva); if (r && falta && !f) ya.set(key, nueva);
+  }
+  return filas;
+}
+
 export async function comparar(items, tiendas, buscarEn = buscar) {
-  const filas = items.map((i) => { const r = regla(i.n); return { id: i.id, n: i.n, r, falta: r && necesita(i, r), cand: {}, por: {} }; });
+  const filas = juntar(items);
   const estado = {};
   await Promise.all(tiendas.map(async (t) => {
     let fallos = 0, bien = 0;
@@ -268,7 +290,7 @@ export async function comparar(items, tiendas, buscarEn = buscar) {
   const out = filas.map((f) => {
     const c = Object.fromEntries(vivas.filter((t) => f.cand[t]).map((t) => [t, f.cand[t]]));
     const e = f.r ? elegir(c, f.falta) : {};
-    return { id: f.id, n: f.n, por: e.por || {}, base: e.base || null, omitido: !f.r };
+    return { id: f.id, ids: f.ids, n: f.n, por: e.por || {}, base: e.base || null, omitido: !f.r };
   });
   return { tiendas: estado, items: out, ...resumen(out, vivas), fecha: new Date().toISOString() };
 }

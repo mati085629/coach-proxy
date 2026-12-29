@@ -37,3 +37,7 @@ Al pasarse responde 429. Si Redis no está configurado, no limita.
 - Las llaves VAPID se crean solas y se guardan en Redis (`push:vapid`). Las suscripciones van en `push:subs`.
 - Acciones: `push-key` (llave pública), `push-sub`, `push-unsub`, `push-test` (estas tres con `x-coach-pin`).
 - Opcional: `CRON_SECRET` para que solo Vercel pueda llamar `/api/cron`.
+
+## Comparar precios del mercado (`/api/precios`)
+
+`POST /api/precios` con la sesión de la app y `{ items: [{ id, n, q, u }], tiendas: ['d1','olimpica','jumbo'] }`. Busca cada producto en el catálogo público de D1, Olímpica y Jumbo, y devuelve la compra más barata que cubre la cantidad en cada una. Las reglas por producto y lo que no se debe hacer (Éxito y Carulla, direcciones con `&` en Olímpica) están al comienzo de `api/precios.js`. Pruebas: `node --test test/precios.test.js`.
