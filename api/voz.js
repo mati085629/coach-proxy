@@ -29,7 +29,7 @@ export default async function handler(req, res) {
   if (!allowed(req)) return res.status(404).end();
   if (req.method !== 'POST') return res.status(405).json({ error: 'Usa POST' });
   const { text, style, voice, model = MODELS[0] } = req.body || {};
-  if (typeof text !== 'string' || !text || text.length > 1500) return res.status(400).json({ error: 'Texto inválido' });
+  if (typeof text !== 'string' || !text || text.length > 3000) return res.status(400).json({ error: 'Texto inválido' });
   if (!/^[A-Z][a-z]+$/.test(voice || '') || !MODELS.includes(model)) return res.status(400).json({ error: 'Voz o modelo inválido' });
   const content = { type: 'text', text };
   if (style) content.annotations = [{ type: 'speech_metadata', style: String(style).slice(0, 600) }];
@@ -45,7 +45,11 @@ export default async function handler(req, res) {
     const audio = findAudio(d);
     if (!audio) return res.status(502).json({ error: 'Gemini no devolvió audio' });
     res.setHeader('Content-Type', 'audio/wav');
-    return res.status(200).send(Buffer.from(audio, 'base64'));
+    // En pedazos: Vercel no deja mandar más de 4,5 MB de una sola vez.
+    const buf = Buffer.from(audio, 'base64');
+    res.status(200);
+    for (let i = 0; i < buf.length; i += 256e3) res.write(buf.subarray(i, i + 256e3));
+    return res.end();
   } catch (e) {
     return res.status(504).json({ error: `Gemini no respondió: ${e.name}` });
   }
