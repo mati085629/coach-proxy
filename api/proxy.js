@@ -318,6 +318,61 @@ export function buildReminder(data, slot, now = new Date()) {
   return null;
 }
 
+// ── Despedida de Upstash: los datos ya viven en Supabase ──
+// La llama la app de la persona con su sesión. Borra la copia vieja solo si todo lo que tiene está en la cuenta de quien llama
+// (o en sus respaldos, si lo borró después). A cualquier otra cuenta no le dice ni le borra nada.
+function idsDe(d) {
+  const ids = new Set();
+  d = d || {};
+  for (const t of ['workouts', 'routines', 'habits', 'recipes', 'customEx', 'chats', 'plans', 'mindful']) for (const x of d[t] || []) if (x && x.id) ids.add(`${t}|${x.id}`);
+  for (const t of ['weights', 'measures']) for (const x of d[t] || []) if (x && x.date) ids.add(`${t}|${x.date}`);
+  for (const [f, l] of Object.entries(d.meals || {})) for (const m of l || []) if (m) ids.add(`meals|${f}|${m.id}`);
+  for (const [f, v] of Object.entries(d.water || {})) if (v) ids.add(`water|${f}`);
+  for (const [f, l] of Object.entries(d.habitLog || {})) for (const h of l || []) ids.add(`habitLog|${f}|${h}`);
+  return ids;
+}
+export function faltantes(vieja, cuentas) {
+  const hay = new Set(cuentas.flatMap((d) => [...idsDe(d)]));
+  const todos = [...idsDe(vieja)];
+  const propia = todos.some((i) => /^(workouts|chats|routines)\|/.test(i) && hay.has(i));
+  return { propia, faltan: todos.filter((i) => !hay.has(i)).length };
+}
+async function borraClaves(patron) {
+  const ks = (await redis(`keys/${patron}`)) || [];
+  for (const k of ks) await redis(`del/${encodeURIComponent(k)}`);
+  return ks.length;
+}
+async function despedida(uid, auth) {
+  const leer = async (ruta) => {
+    const r = await fetch(`${APP_SB_URL}/rest/v1/${ruta}`, { headers: { apikey: APP_SB_KEY, Authorization: auth } });
+    if (!r.ok) throw new Error('No se pudo leer la cuenta');
+    return r.json();
+  };
+  const v = await redis(`get/${REDIS_KEY}`);
+  if (v) {
+    const vieja = JSON.parse(v).data;
+    const cuentas = (await leer(`coach_user_data?user_id=eq.${uid}&select=data`)).map((x) => x.data);
+    let r = faltantes(vieja, cuentas);
+    if (r.faltan) {
+      for (let i = 0; i < 60 && r.faltan; i += 10) {
+        const l = await leer(`coach_backups?user_id=eq.${uid}&select=data&order=created_at.asc&limit=10&offset=${i}`);
+        cuentas.push(...l.map((x) => x.data));
+        r = faltantes(vieja, cuentas);
+        if (l.length < 10) break;
+      }
+    }
+    if (!r.propia) return { estado: 'nada' };
+    if (r.faltan) return { estado: `faltan ${r.faltan}` };
+    await borraClaves(`${REDIS_KEY}*`);
+  }
+  // Los avisos viejos se borran cuando ya no queda ningún aparato suscrito aquí.
+  let quedan = (await getSubs()).length;
+  for (const u of await getUsers()) quedan += (await getSubs(u)).length;
+  if (quedan) return { estado: 'copia borrada, falta pasar avisos' };
+  await borraClaves('push:*');
+  return { estado: 'todo borrado' };
+}
+
 // Lo llama el cron de Vercel varias veces al día (api/cron.js).
 export async function runPushCron(slotArg) {
   if (!REDIS_URL || !REDIS_TOKEN) return { skipped: 'sin redis' };
@@ -417,6 +472,15 @@ export default async function handler(req, res) {
     } catch (error) {
       return res.status(500).json({ error: error.message });
     }
+  }
+
+  if (action === 'despedida') {
+    if (req.method !== 'POST') return res.status(405).json({ error: 'Usa POST' });
+    const user = await appUser(req);
+    if (!user) return res.status(401).json({ error: 'Entra con tu cuenta' });
+    if (!REDIS_URL || !REDIS_TOKEN) return res.status(200).json({ estado: 'nada' });
+    try { return res.status(200).json(await despedida(user.id, req.headers.authorization)); }
+    catch { return res.status(500).json({ error: 'No se pudo revisar la copia vieja' }); }
   }
 
   // Push: llave pública (sin PIN), y suscribir / probar (con PIN).
