@@ -14,6 +14,9 @@ export const TIENDAS = {
   d1: { nombre: 'D1', host: 'www.d1.com.co' },
   olimpica: { nombre: 'Olímpica', host: 'www.olimpica.com' },
   jumbo: { nombre: 'Jumbo', host: 'www.jumbocolombia.com' },
+  mercaldas: { nombre: 'Mercaldas', host: 'www.mercaldas.com' }, // Caldas
+  colsubsidio: { nombre: 'Colsubsidio', host: 'www.mercadocolsubsidio.com' }, // Bogotá y Soacha
+  megatiendas: { nombre: 'Megatiendas', host: 'www.megatiendas.co' }, // Costa Caribe
 };
 export const config = { maxDuration: 60 };
 
@@ -39,8 +42,8 @@ const R = [
   [/^aguacate/, { b: 'aguacate', si: /^aguacate/, cat: FRUVER, g: 200 }],
   [/^ajo/, { b: 'ajo', si: /^ajo( |$)/, no: /granulado|procesado|negro|picado|granaroma/, cat: FRUVER, g: 40, dientes: 5 }],
   [/^arepa/, { b: 'arepa', si: /^arepa/, no: /queso|yuca|chocolo|choclo|rellena|huevo|dulce/, g: 90 }],
-  [/^arroz cocido/, { b: 'arroz', si: /^arroz/, no: /achocolatado|integral|leche|papel/, f: 0.36 }],
-  [/^arroz/, { b: 'arroz', si: /^arroz/, no: /achocolatado|leche/ }],
+  [/^arroz cocido/, { b: 'arroz', o: 'arroz-blanco', si: /^arroz/, no: /achocolatado|integral|leche|papel/, f: 0.36 }],
+  [/^arroz/, { b: 'arroz', o: 'arroz-blanco', si: /^arroz/, no: /achocolatado|leche/ }],
   [/^arveja/, { b: 'arveja', si: /^arveja/, no: /zanahoria|vaina/ }],
   [/^atun/, { b: 'atun-agua', si: /^(duopack )?atun.*agua/, no: /rallado/, pieza: 1 }],
   [/^avena en hojuelas/, { b: 'avena-hojuelas', si: /^avena.*hojuela/ }],
@@ -101,7 +104,7 @@ const num = (s) => parseFloat(String(s).replace(',', '.'));
 export function tamano(nombre) {
   const s = norm(nombre).replace(/(\d)\.(\d{3})(?!\d)/g, '$1$2');
   const out = {};
-  const masa = /(\d+(?:[.,]\d+)?)\s*(kg|kilos?|kls?|gramos|grs?|g|libras?|lb)(?![a-z])/.exec(s);
+  const masa = /(\d+(?:[.,]\d+)?)\s*(kg|kilos?|kls?|k|gramos|grs?|g|libras?|lb)(?![a-z])/.exec(s);
   const vol = /(\d+(?:[.,]\d+)?)\s*(ml|cc|litros?|lts?|l)(?![a-z])/.exec(s);
   const und = /(\d+)\s*(unidades|unidad|unds?|uds?|un|u|rollos?|cubos|ux)(?![a-z])/.exec(s);
   if (masa) out.g = num(masa[1]) * (/^k/.test(masa[2]) ? 1000 : /^l/.test(masa[2]) ? 500 : 1);
@@ -171,6 +174,9 @@ export function producto(p, tienda, r) {
   if (it.measurementUnit === 'kg') {
     // En VTEX el precio de lo que se pesa es por kilo; unitMultiplier es el tamaño de la porción.
     suelto = true; t.g = 1000; delete t.und; delete t.ml;
+  } else if (it.measurementUnit === 'lb') {
+    // Megatiendas vende lo que se pesa por libra (500 g).
+    suelto = true; t.g = 1000; precio *= 2; delete t.und; delete t.ml;
   } else if (!t.g && !t.ml && !t.und) {
     // Olímpica vende frutas, verduras y carnes por kilo sin decirlo en el nombre. En las otras no se adivina.
     if (tienda !== 'olimpica' || !(FRUVER.test(cat) || CARNE.test(cat))) return null;
@@ -221,6 +227,7 @@ export function elegir(candidatos, falta) {
 export function resumen(items, tiendas) {
   const total = Object.fromEntries(tiendas.map((t) => [t, { total: 0, hay: 0 }]));
   // El total justo es solo de lo que se encontró en todas; si no, ganaría la tienda a la que le faltan cosas.
+  if (!tiendas.length) return { total, comunes: 0, repartido: 0, orden: [] };
   const comunes = items.filter((i) => tiendas.every((t) => i.por[t]));
   let repartido = 0;
   for (const i of items) {
@@ -290,7 +297,7 @@ export async function comparar(items, tiendas, buscarEn = buscar) {
   const out = filas.map((f) => {
     const c = Object.fromEntries(vivas.filter((t) => f.cand[t]).map((t) => [t, f.cand[t]]));
     const e = f.r ? elegir(c, f.falta) : {};
-    return { id: f.id, ids: f.ids, n: f.n, por: e.por || {}, base: e.base || null, omitido: !f.r };
+    return { id: f.id, ids: f.ids, n: f.n, por: e.por || {}, base: e.base || (f.falta && { k: f.falta.k, q: Math.round(f.falta.q) }) || null, omitido: !f.r };
   });
   return { tiendas: estado, items: out, ...resumen(out, vivas), fecha: new Date().toISOString() };
 }
@@ -306,9 +313,10 @@ export default async function handler(req, res) {
   const items = (Array.isArray(b.items) ? b.items : []).slice(0, MAX_ITEMS)
     .map((i) => ({ id: String((i && i.id) || '').slice(0, 120), n: String((i && i.n) || '').slice(0, 80), q: +(i && i.q) || null, u: i && typeof i.u === 'string' ? i.u : null }))
     .filter((i) => i.n);
-  const pedidas = Array.isArray(b.tiendas) && b.tiendas.length ? b.tiendas : Object.keys(TIENDAS);
+  const pedidas = Array.isArray(b.tiendas) ? b.tiendas : Object.keys(TIENDAS);
   const tiendas = [...new Set(pedidas)].filter((t) => Object.hasOwn(TIENDAS, t));
-  if (!items.length || !tiendas.length) return res.status(400).json({ error: 'Falta la lista o los supermercados' });
+  if (!items.length) return res.status(400).json({ error: 'Falta la lista' });
+  // Sin tiendas también responde: junta la lista y sus cantidades, para los precios que se anotan a mano.
   try { return res.status(200).json(await comparar(items, tiendas)); }
   catch (e) { console.error('precios', e); return res.status(502).json({ error: 'No pude consultar los precios, intenta en un rato' }); }
 }

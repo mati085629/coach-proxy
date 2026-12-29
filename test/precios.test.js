@@ -32,7 +32,7 @@ const falso = async (t, s) => DATOS[t][s] || [];
 const T = ['d1', 'olimpica', 'jumbo'];
 
 test('lee el tamaño del nombre', () => {
-  for (const [n, e] of [['Arroz Diana blanco x5kg', { g: 5000 }], ['Aceite Vegetal Imatá 3.000 Ml', { ml: 3000 }], ['Papa Olimpica Pastusa 1,5 Kg', { g: 1500 }], ['HUEVO X 30 UNDS TIPO A', { und: 30 }], ['Huevo Máxima Blanco A x30un.', { und: 30 }], ['Huevo AAX30 Libres de Jaula', { und: 30 }], ['Leche Alquería Entera 900 Ml X6 Unds', { ml: 5400, und: 6 }], ['Yogur griego alpina fresa 150g x4', { g: 600, und: 4 }], ['Arepa Blanca 5 Und Masmaí 500 G', { g: 500, und: 5 }], ['Leche Entera Alpina x4lt', { ml: 4000 }], ['Banano Maduro', {}]]) assert.deepEqual(tamano(n), e, n);
+  for (const [n, e] of [['Arroz Diana blanco x5kg', { g: 5000 }], ['Aceite Vegetal Imatá 3.000 Ml', { ml: 3000 }], ['Papa Olimpica Pastusa 1,5 Kg', { g: 1500 }], ['HUEVO X 30 UNDS TIPO A', { und: 30 }], ['Huevo Máxima Blanco A x30un.', { und: 30 }], ['Huevo AAX30 Libres de Jaula', { und: 30 }], ['Leche Alquería Entera 900 Ml X6 Unds', { ml: 5400, und: 6 }], ['Yogur griego alpina fresa 150g x4', { g: 600, und: 4 }], ['Arepa Blanca 5 Und Masmaí 500 G', { g: 500, und: 5 }], ['Leche Entera Alpina x4lt', { ml: 4000 }], ['Banano Maduro', {}], ['Arroz Sonora x 3 K', { g: 3000 }], ['Leche Entera en Bolsa Apina x 1.100Ml', { ml: 1100 }]]) assert.deepEqual(tamano(n), e, n);
 });
 
 test('cocido pasa a crudo y lo escrito a mano trae su cantidad', () => {
@@ -74,4 +74,9 @@ test('suma lo que es una sola compra y busca la marca', async () => {
   assert.equal(r.items[0].por.d1.costo, 5950);
   assert.equal(regla('arroz diana 5 kg').b, 'arroz-diana');
   assert.deepEqual(regla('Plátano maduro').extra, []);
+});
+
+test('sin tiendas devuelve la lista junta con sus cantidades', async () => {
+  const r = await comparar([{ id: 'a', n: 'Arroz', q: 500, u: 'g' }, { id: 'b', n: 'escoba' }], [], falso);
+  assert.deepEqual(r.items.map((i) => i.base), [{ k: 'g', q: 500 }, null]); assert.deepEqual(r.orden, []);
 });
