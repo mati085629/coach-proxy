@@ -176,7 +176,7 @@ export function producto(p, tienda, r) {
     suelto = true; t.g = 1000; delete t.und; delete t.ml;
   } else if (it.measurementUnit === 'lb') {
     // Megatiendas vende lo que se pesa por libra (500 g).
-    suelto = true; t.g = 1000; precio *= 2; delete t.und; delete t.ml;
+    suelto = true; aprox = true; t.g = 1000; precio *= 2; delete t.und; delete t.ml;
   } else if (!t.g && !t.ml && !t.und) {
     // Olímpica vende frutas, verduras y carnes por kilo sin decirlo en el nombre. En las otras no se adivina.
     if (tienda !== 'olimpica' || !(FRUVER.test(cat) || CARNE.test(cat))) return null;
